@@ -12,6 +12,8 @@ RUN node scripts/gen-kp-pages.mjs --out /out \
 # 2) 纯静态站点 + Nginx
 FROM nginx:1.27-alpine
 COPY nginx.conf /etc/nginx/conf.d/default.conf
+COPY docker/fix-permissions.sh /docker-entrypoint.d/40-fix-permissions.sh
+RUN chmod +x /docker-entrypoint.d/40-fix-permissions.sh
 WORKDIR /usr/share/nginx/html
 
 COPY index.html sw.js manifest.webmanifest ./
