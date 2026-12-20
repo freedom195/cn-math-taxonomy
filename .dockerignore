@@ -16,6 +16,9 @@ package.json
 docker-compose.yml
 docker-compose.*.yml
 diagnose/README.md
+server
+.env
+.env.*
 
 # data/ 里只带前端运行需要的数据；生成/核验留档不进镜像
 data/_qbatches

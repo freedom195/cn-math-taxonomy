@@ -1,10 +1,30 @@
 services:
   cn-math:
-    build:
-      context: .
+    build: .
     image: cn-math-taxonomy:local
     container_name: cn-math-taxonomy
     restart: unless-stopped
+    depends_on:
+      - cn-math-api
     ports:
       # 宿主机端口:容器端口。被占用就改左边，例如 "18080:80"，或在 .env 里设置 CN_MATH_PORT=18080
       - "${CN_MATH_PORT:-8080}:80"
+
+  cn-math-api:
+    build: ./server
+    image: cn-math-taxonomy-api:local
+    container_name: cn-math-taxonomy-api
+    restart: unless-stopped
+    environment:
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-465}
+      SMTP_SECURE: ${SMTP_SECURE:-}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      MAIL_FROM: ${MAIL_FROM:-}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
+    volumes:
+      - cnmath-data:/data
+
+volumes:
+  cnmath-data:

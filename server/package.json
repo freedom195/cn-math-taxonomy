@@ -1,0 +1,14 @@
+{
+  "name": "cn-math-taxonomy-api",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "NAS 自建账号与云同步后端（Node + SQLite + SMTP），接口与前端 assets/account.js、assets/sync.js 兼容。",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "nodemailer": "^6.9.16"
+  }
+}

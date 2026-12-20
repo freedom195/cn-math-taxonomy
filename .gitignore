@@ -9,6 +9,7 @@ __pycache__/
 *.pyc
 .env
 .env.*
+!.env.example
 PROMPT*.md
 chain.sh
 .cf-token-workers

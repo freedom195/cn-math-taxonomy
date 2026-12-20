@@ -5,7 +5,14 @@
 (function () {
   'use strict';
   var SESSION_KEY = 'cnmAuth.v1';
-  var DEFAULT_API = 'https://api.math.pansgo.com';
+  /* 默认走同源接口（由 Nginx 反代到 NAS 上的自建后端）；可用 window.CNM_API_BASE 或 localStorage.cnmApiBase 覆盖。 */
+  var DEFAULT_API = (function () {
+    var s = document.currentScript;
+    if (s && s.src) {
+      try { return new URL('../', s.src).href.replace(/\/+$/, ''); } catch (e) { /* ignore */ }
+    }
+    return '';
+  })();
   var COOLDOWN_SEC = 60;
 
   /* 接口地址：灰度时可在控制台 localStorage.setItem('cnmApiBase', 'https://xxx.workers.dev') 覆盖。 */

@@ -3,7 +3,7 @@
  * 改了 SHELL 或 DATA 列表、或数据结构变了，就把 VERSION 加一。 */
 'use strict';
 
-var VERSION = 'v43';
+var VERSION = 'v44';
 var CACHE = 'cnm-pwa-' + VERSION;
 var SCOPE = self.registration.scope;
 
@@ -48,7 +48,7 @@ var SHELL = [
   'assets/wrongbook.js',
   'assets/english.js',
   'assets/activity.js',
-  'assets/account.js',
+  'assets/account.js?v=2',
   'assets/sync.js',
   'assets/pwa.js',
   'assets/pwa.css',

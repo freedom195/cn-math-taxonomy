@@ -1,97 +1,104 @@
 # 用 Docker 部署到 NAS
 
 这个仓库的 `main` 分支只有数据，网站前端源码在上游拆分前的标签 `pre-split-2026-11-25` 里。
-`nas-docker` 分支已经做了合并：**最新数据（main）+ 完整前端（pre-split 标签）+ Dockerfile / Nginx / Compose**。
+`nas-docker` 分支做了合并：**最新数据（main）+ 完整前端（pre-split 标签）+ Dockerfile / Nginx / Compose + NAS 自建登录后端**。
 
-- 站点是纯静态页面（Nginx 托管），无数据库、无后端依赖。
-- 镜像构建时会用 Node 自动生成 `kp/` 知识点静态页（4400+ 页），无需手动跑脚本。
-- 学习进度、错题本、孩子档案默认存浏览器 `localStorage`；「邮箱登录 / 云同步 / 周报」依赖 Cloudflare Workers（`main` 里的 `api/` 未包含本分支），不影响其余功能。
+## 组成
 
-## 文件说明
-
-| 文件 | 作用 |
+| 服务 / 文件 | 说明 |
 | --- | --- |
-| `Dockerfile` | 两阶段构建：`node:22-alpine` 生成 `kp/`，`nginx:1.27-alpine` 托管静态站点 |
-| `nginx.conf` | gzip、缓存策略、`/healthz` 健康检查、支持子路径反代 |
-| `docker-compose.yml` | 一条命令构建并启动，端口默认 `8080` |
-| `docker-compose.image.yml` | 直接拉取 GitHub Actions 构建好的 GHCR 镜像（可选） |
+| `cn-math`（`Dockerfile` + `nginx.conf`） | Nginx 托管纯静态站点；构建时用 `node:22-alpine` 自动生成 4400+ 个 `kp/` 知识点页；把 `/auth/*`、`/sync*` 反代给后端 |
+| `cn-math-api`（`server/`） | Node 22 + SQLite + SMTP 自建账号与云同步后端，接口兼容原 Cloudflare Worker |
+| `docker-compose.yml` | 在 NAS 上本地构建两个镜像并启动 |
+| `docker-compose.image.yml` | 直接拉取 GitHub Actions 推送到 GHCR 的两个镜像 |
+| `.env.example` | 端口、SMTP 发信配置模板，复制为 `.env` 使用 |
 | `docker/prepare-kp.mjs` | 把生成的 `kp/` 页面改为相对路径，兼容反代子路径 |
-| `.dockerignore` | 不把文档、测试、生成留档打进构建上下文 |
+| `cnmath-data` 卷 | SQLite 数据库（账号、会话、6 份同步数据），重建容器不丢 |
 
-## 方式一：在 NAS 上直接构建（推荐）
+登录后端接口：`POST /auth/request-code`、`POST /auth/verify`、`GET /auth/me`、`POST /auth/logout`、`GET /sync`、`PUT /sync/:dataset`。
+验证码通过你自己配置的 SMTP 邮箱发送（QQ / 163 / Gmail 等均可），不再依赖 Cloudflare。
+说明：原站「每周学习周报」定时任务未移植，邮箱里不会收到周报；登录和云同步不受影响。
 
-1. 把 `nas-docker` 分支推到你的 fork（如果还没推）：
+## 一、准备 `.env`
 
-   ```bash
-   git checkout nas-docker
-   git push -u origin nas-docker
-   ```
-
-2. SSH 登录 NAS（或使用 NAS 自带的「项目 / Compose / 容器编排」界面），拉取仓库：
-
-   ```bash
-   mkdir -p /volume1/docker/cn-math-taxonomy   # 路径按 NAS 实际卷调整
-   cd /volume1/docker/cn-math-taxonomy
-   git clone -b nas-docker https://github.com/freedom195/cn-math-taxonomy.git .
-   ```
-
-3. 构建并启动：
-
-   ```bash
-   docker compose up -d --build
-   ```
-
-   端口冲突时在 `.env` 写 `CN_MATH_PORT=18080`，或直接改 `docker-compose.yml` 的端口。
-
-4. 浏览器访问 `http://<NAS-IP>:8080/`，健康检查地址 `http://<NAS-IP>:8080/healthz`。
-
-> 群晖 / 威联通没有 SSH 习惯的话：在「项目 / 应用程序」里新建 Compose 项目，来源选择 Git 仓库、分支填 `nas-docker`，或上传本分支压缩包后选择 `docker-compose.yml` 即可。
-
-## 方式二：GitHub Actions 构建镜像，NAS 直接拉取
-
-推送 `nas-docker` 分支后，`.github/workflows/docker-image.yml` 会自动构建并推送到：
-
-```
-ghcr.io/freedom195/cn-math-taxonomy:latest
-```
-
-1. 等 Actions 变绿（仓库 Actions 页面可见）。
-2. 在 GitHub → 个人头像 → Packages → `cn-math-taxonomy` → Package settings，把可见性改为 Public（或登录后 `docker login ghcr.io`）。
-3. NAS 上执行：
-
-   ```bash
-   docker compose -f docker-compose.image.yml pull
-   docker compose -f docker-compose.image.yml up -d
-   ```
-
-## 方式三：本机构建后导出镜像文件
-
-本地有 Docker 时：
+在 NAS 部署目录（如 `/vol3/1000/docker/cn-math-taxonomy`）创建 `.env`：
 
 ```bash
-docker build -t cn-math-taxonomy:local .
-docker save cn-math-taxonomy:local | gzip > cn-math-taxonomy.tar.gz
+cp .env.example .env
+vi .env
 ```
 
-把 `cn-math-taxonomy.tar.gz` 和 `docker-compose.yml` 传到 NAS：
+至少填写：
+
+```ini
+CN_MATH_PORT=18080
+
+SMTP_HOST=smtp.qq.com
+SMTP_PORT=465
+SMTP_SECURE=true
+SMTP_USER=你的邮箱@qq.com
+SMTP_PASS=邮箱的SMTP授权码
+MAIL_FROM=知识图谱 <你的邮箱@qq.com>
+```
+
+- **QQ 邮箱**：网页版 设置 → 账户 → 开启「POP3/IMAP/SMTP 服务」→ 生成授权码，填到 `SMTP_PASS`
+- **163 邮箱**：`smtp.163.com` / 465 / `SMTP_SECURE=true`，同样用授权码
+- **Gmail**：`smtp.gmail.com` / 587 / `SMTP_SECURE=false`，用应用专用密码
+
+`.env` 已在 `.gitignore` 中，不会被提交。
+
+## 二、部署 / 更新（NAS 已拉过镜像）
 
 ```bash
-gunzip -c cn-math-taxonomy.tar.gz | docker load
-docker compose up -d --no-build
+cd /vol3/1000/docker/cn-math-taxonomy
+docker compose -f docker-compose.image.yml pull
+docker compose -f docker-compose.image.yml up -d --force-recreate
 ```
 
-## 更新
+> 之前用 `docker run` 单容器启动过的话，先 `docker rm -f cn-math-taxonomy`，或直接改用上面的 compose（容器名相同会自动替换）。
+> 镜像：`ghcr.io/freedom195/cn-math-taxonomy:latest`（站点）和 `ghcr.io/freedom195/cn-math-taxonomy-api:latest`（后端），均支持 `linux/amd64` 与 `linux/arm64`。
 
-- 方式一：`git pull && docker compose up -d --build`
-- 方式二 / 三：重新拉取 / 导入新镜像后 `docker compose up -d`
+部署后检查：
 
-## 反向代理与 HTTPS
+```bash
+docker ps --filter name=cn-math          # 两个容器都应为 Up (healthy)
+docker logs --tail 30 cn-math-taxonomy-api
+curl -I http://127.0.0.1:18080/healthz
+curl -s http://127.0.0.1:18080/auth/me   # 应返回 401 JSON，说明已代理到后端
+```
 
-- 站点全部使用相对路径，可以挂在子路径下（如 `https://nas.example.com/math/`）。
-- PWA / Service Worker 只在 HTTPS（或 localhost）下生效；通过 NAS 的 HTTPS 反代访问会自动启用。
-- 反代时建议把 `/math/sw.js` 设为不缓存；`nginx.conf` 已在容器内处理好，外层反代如果不改缓存策略一般也没问题。
+## 三、在 NAS 上本地构建（不依赖 GHCR）
 
-## 注意
+```bash
+git clone -b nas-docker https://github.com/freedom195/cn-math-taxonomy.git
+cd cn-math-taxonomy
+cp .env.example .env && vi .env
+docker compose up -d --build
+```
 
-- 国内网络从 Docker Hub 拉 `node:22-alpine`、`nginx:1.27-alpine` 失败时，给 NAS 的 Docker 配置镜像加速，或换用方式二（GHCR）/ 方式三。
-- 数据许可为 CC BY-NC 4.0，非商业自用没问题，商业使用需另行授权。
+## 四、使用登录
+
+1. 打开 `http://<NAS-IP>:18080/`，点页头「登录」，输入邮箱。
+2. 收到 6 位验证码邮件后填入，即完成注册 / 登录。
+3. 登录后孩子档案、诊断记录、错题本、期末计划等会自动同步到 NAS 上的 SQLite；换设备登录同一邮箱即可取回。
+4. 不登录也能完整使用本地功能，数据存在浏览器 `localStorage`。
+
+首次启动后浏览器如果仍显示旧页面或旧登录行为，按一次 `Ctrl+F5` 强制刷新（`sw.js` 和 `account.js?v=2` 已做版本更新）。
+
+## 五、备份数据
+
+SQLite 在命名卷 `cnmath-data` 的 `/data/cnmath.db`：
+
+```bash
+docker run --rm -v cn-math-taxonomy_cnmath-data:/data -v "$PWD":/backup alpine \
+  tar czf /backup/cnmath-data-$(date +%F).tar.gz -C /data .
+```
+
+## 常见问题
+
+- **登录提示「服务端还没配置发信邮箱」**：`.env` 的 `SMTP_HOST / SMTP_USER / SMTP_PASS` 没填或没重启：改好后 `docker compose -f docker-compose.image.yml up -d`。
+- **登录提示「验证码邮件没发出去」**：`docker logs cn-math-taxonomy-api` 看报错；多数是授权码错误、`SMTP_SECURE`/端口不匹配（465 用 true，587 用 false），或邮箱未开启 SMTP 服务。
+- **提示 `origin_not_allowed`**：本部署默认只允许同源请求，正常用浏览器访问 `http://<NAS-IP>:<端口>` 不会出现；如需额外域名，在 `.env` 配 `ALLOWED_ORIGINS`。
+- **PWA / 离线需要 HTTPS**：Service Worker 只在 HTTPS 或 localhost 下生效，通过 NAS 的 HTTPS 反向代理访问会自动启用。
+- **限流**：同一邮箱 60 秒冷却、每小时 5 次；同一 IP 每小时 20 次。
+- **许可**：数据为 CC BY-NC 4.0，非商业自用没问题，商业使用需另行授权。

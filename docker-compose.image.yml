@@ -3,5 +3,25 @@ services:
     image: ghcr.io/freedom195/cn-math-taxonomy:latest
     container_name: cn-math-taxonomy
     restart: unless-stopped
+    depends_on:
+      - cn-math-api
     ports:
       - "${CN_MATH_PORT:-8080}:80"
+
+  cn-math-api:
+    image: ghcr.io/freedom195/cn-math-taxonomy-api:latest
+    container_name: cn-math-taxonomy-api
+    restart: unless-stopped
+    environment:
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-465}
+      SMTP_SECURE: ${SMTP_SECURE:-}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      MAIL_FROM: ${MAIL_FROM:-}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
+    volumes:
+      - cnmath-data:/data
+
+volumes:
+  cnmath-data:
