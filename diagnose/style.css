@@ -53,6 +53,44 @@ label { font-weight: 700; }
 button.choice { text-align: left; width: 100%; min-height: 48px; padding: 12px 14px; font-size: 1.02rem; font-weight: 600; white-space: pre-wrap; border-radius: 12px; }
 button.choice.picked { border-color: var(--brand); background: var(--brand-soft); box-shadow: inset 0 0 0 2px var(--brand); }
 
+/* 答题全屏聚焦模式：答题卡铺满整个视口，只保留顶栏与退出按钮 */
+body.quiz-open { overflow: hidden; }
+.quiz-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--text);
+}
+.quiz-topbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: calc(8px + env(safe-area-inset-top, 0px)) 14px 8px;
+  background: var(--bg-elev);
+  border-bottom: 1px solid var(--line);
+}
+.quiz-topbar-title { flex: none; font-weight: 800; font-size: 1rem; white-space: nowrap; }
+.quiz-topbar-meta { flex: 1 1 auto; min-width: 0; color: var(--muted); font-size: 0.88rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.quiz-exit { flex: none; min-height: 40px; white-space: nowrap; }
+.quiz-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  padding: 14px 16px calc(24px + env(safe-area-inset-bottom, 0px));
+}
+.quiz-body > * { max-width: 840px; margin-left: auto; margin-right: auto; }
+@media (max-width: 640px) {
+  .quiz-topbar { padding-left: 12px; padding-right: 12px; }
+  .quiz-body { padding: 12px 12px calc(20px + env(safe-area-inset-bottom, 0px)); }
+  .quiz-body .card .actions-sticky { margin-left: -12px; margin-right: -12px; padding-left: 12px; padding-right: 12px; }
+}
+
 /* 提交/下一题所在操作栏固定在视口底部，看完解析不用再滚动 */
 .card .actions-sticky {
   position: sticky;

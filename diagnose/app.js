@@ -324,7 +324,13 @@
     pathTipLock = false;
     if (pathCy) { pathCy.destroy(); pathCy = null; window.__pathCy = null; }
   }
-  function show(node, keepScroll) { teardownPath(); closeShare(); clearRoot(); root.append(node); if (!keepScroll) window.scrollTo(0, 0); }
+  function show(node, keepScroll) {
+    teardownPath(); closeShare(); clearRoot();
+    root.append(node);
+    /* 答题全屏时锁住底层页面滚动，退出（切回其他页面）时自动解除 */
+    document.body.classList.toggle('quiz-open', !!(node && node.querySelector && node.querySelector('.quiz-fullscreen')));
+    if (!keepScroll) window.scrollTo(0, 0);
+  }
   function cssVar(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
   function theme() {
     return {
@@ -633,6 +639,15 @@
     session = null; demo = null;
     lsDel(sessionKey());
     history.replaceState(null, '', location.pathname + (subject !== 'math' ? '?subject=' + subject : ''));
+    render();
+  }
+
+  /* 退出答题：已答过的题存档保留（诊断首页可「继续」），回到诊断首页；还没答题则直接丢弃 */
+  function exitQuiz() {
+    if (demo) { session = null; demo = null; resetUi(); render(); return; }
+    if (session && session.answers.length) save(); else lsDel(sessionKey());
+    session = null;
+    resetUi();
     render();
   }
 
@@ -1217,11 +1232,18 @@
     card.append(h('div', { class: 'row no-print', style: 'margin-top:12px' },
       n > 0 ? h('button', { class: 'small', onclick: function () { rebuild(session.answers.slice(0, -1)); } }, '撤销上一题') : null,
       h('button', { class: 'small', onclick: function () { if (confirm('确定放弃当前诊断并回到开始页吗？')) restart(); } }, '重新开始')));
-    const page = h('div');
-    if (demo) page.append(demoBanner());
+    /* 答题时整页切成全屏聚焦模式：顶栏 + 答题卡，顶栏右侧按钮可退出答题 */
+    const page = h('div', { class: 'quiz-fullscreen', id: 'quiz-fullscreen' });
+    const topbar = h('div', { class: 'quiz-topbar' },
+      h('span', { class: 'quiz-topbar-title', text: '答题中' }),
+      h('span', { class: 'quiz-topbar-meta', text: sessionMeta.label }),
+      h('button', { type: 'button', class: 'small quiz-exit', id: 'btn-exit-quiz', onclick: exitQuiz }, '退出答题'));
+    const body = h('div', { class: 'quiz-body' });
+    if (demo) body.append(demoBanner());
     const bar = childBar('question');
-    if (bar) page.append(bar);
-    page.append(card);
+    if (bar) body.append(bar);
+    body.append(card);
+    page.append(topbar, body);
     show(page, !isNewQuestion);
     const inp = document.getElementById('ans');
     const focusOpts = { preventScroll: !isNewQuestion };
@@ -1229,8 +1251,7 @@
     else if (inp) inp.focus(focusOpts);
     const resultEl = ui.phase === 'ask' ? null : card.children[resultStart];
     if (resultEl && !isNewQuestion) {
-      const header = document.querySelector('.site-header');
-      resultEl.style.scrollMarginTop = ((header ? header.offsetHeight : 0) + 12) + 'px';
+      resultEl.style.scrollMarginTop = ((topbar.offsetHeight || 0) + 12) + 'px';
       const calm = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
       resultEl.scrollIntoView({ behavior: calm ? 'auto' : 'smooth', block: 'start' });
     }
