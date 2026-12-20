@@ -525,7 +525,7 @@
     emit: function (status) { window.dispatchEvent(new CustomEvent('cnm:sync', { detail: status })); },
     onUnauthorized: function () { account.expire(); },
     confirmSwitch: function (oldEmail, newEmail) {
-      return window.confirm('这台设备上的数据之前同步到了 ' + oldEmail + '。\n要把它们合并到 ' + newEmail + ' 吗？\n\n确定：合并并同步；取消：不登录这个账号。');
+      return window.confirm('这台设备上的数据之前同步到了账号 ' + oldEmail + '。\n要把它们合并到账号 ' + newEmail + ' 吗？\n\n确定：合并并同步；取消：不登录这个账号。');
     }
   });
   var hooked = false;

@@ -1,17 +1,16 @@
-/* NAS 自建账号与云同步后端。
- * 接口与上游 Cloudflare Worker（api/worker.js）保持兼容：
- *   POST /auth/request-code  POST /auth/verify  POST /auth/logout  GET /auth/me
- *   GET  /sync               PUT  /sync/:dataset
+/* NAS 自建账号与云同步后端（账号 + 密码登录，数据全部存在 NAS 的 SQLite）。
+ * 接口与前端 assets/account.js、assets/sync.js 配合：
+ *   POST /auth/login  POST /auth/logout  GET /auth/me
+ *   GET  /sync        PUT  /sync/:dataset
  *   GET  /healthz
- * 存储：SQLite（/data/cnmath.db）；邮件：SMTP（nodemailer）。 */
+ * 账号密码来自环境变量 AUTH_USER / AUTH_PASSWORD（默认 admin / 空密码）。 */
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import nodemailer from 'nodemailer';
 import {
-  OTP_TTL_MS, OTP_MAX_ATTEMPTS, HOUR_MS, SESSION_TTL_MS, SESSION_RENEW_BELOW_MS,
-  isDataset, normalizeEmail, generateOtp, hashOtp, timingSafeEqual, otpUsable, rateLimit,
+  HOUR_MS, SESSION_TTL_MS, SESSION_RENEW_BELOW_MS,
+  isDataset, timingSafeEqual,
   generateToken, hashToken, parseBearer, originAllowed, validatePayload, parseBase
 } from './lib.js';
 
@@ -19,7 +18,10 @@ const PORT = Number(process.env.PORT || 8787);
 const DB_PATH = process.env.DB_PATH || '/data/cnmath.db';
 const MAX_BODY_CHARS = 1200000;
 
-const REQUEST_OK_MESSAGE = '如果邮箱填写无误，验证码已发送，请在 10 分钟内查收（也看看垃圾邮件）。';
+const AUTH_USER = (process.env.AUTH_USER || 'admin').trim().toLowerCase() || 'admin';
+const AUTH_PASSWORD = process.env.AUTH_PASSWORD || '';
+const LOGIN_MAX_FAILS = 10;
+const LOGIN_WINDOW_MS = 10 * 60 * 1000;
 
 /* ---------------- SQLite ---------------- */
 
@@ -49,50 +51,8 @@ const DB = { prepare };
 
 const env = {
   DB,
-  OTP_PEPPER: process.env.OTP_PEPPER || '',
   ALLOWED_ORIGINS: process.env.ALLOWED_ORIGINS || ''
 };
-
-/* ---------------- 邮件 ---------------- */
-
-function createSendMail() {
-  if (process.env.MAIL_DEBUG === '1') {
-    return async (to, subject, text) => {
-      console.log('[mail:debug] to=' + to + ' subject=' + subject);
-      console.log(text);
-    };
-  }
-  const host = process.env.SMTP_HOST;
-  const user = process.env.SMTP_USER;
-  const pass = process.env.SMTP_PASS;
-  if (!host || !user || !pass) {
-    return async () => {
-      const err = new Error('mail_not_configured');
-      err.code = 'mail_not_configured';
-      throw err;
-    };
-  }
-  const port = Number(process.env.SMTP_PORT || 465);
-  const secure = process.env.SMTP_SECURE
-    ? !/^(0|false|no)$/i.test(process.env.SMTP_SECURE)
-    : port === 465;
-  const transport = nodemailer.createTransport({
-    host,
-    port,
-    secure,
-    auth: { user, pass },
-    connectionTimeout: 15000,
-    greetingTimeout: 15000,
-    socketTimeout: 30000,
-    tls: { rejectUnauthorized: process.env.SMTP_TLS_REJECT_UNAUTHORIZED !== 'false' }
-  });
-  const fromRaw = process.env.MAIL_FROM || user;
-  const from = fromRaw.includes('<') ? fromRaw : '知识图谱 <' + fromRaw + '>';
-  return async (to, subject, text) => {
-    await transport.sendMail({ from, to, subject, text });
-  };
-}
-const sendMail = createSendMail();
 
 /* ---------------- HTTP 工具 ---------------- */
 
@@ -155,14 +115,30 @@ function clientIp(req) {
   return (req.socket && req.socket.remoteAddress) || 'unknown';
 }
 
-/* ---------------- 业务逻辑（移植自 api/worker.js） ---------------- */
+/* 简单的登录失败限流（内存计数，进程重启清零）。 */
+const loginFails = new Map();
+function loginBlocked(ip, now) {
+  const rec = loginFails.get(ip);
+  if (!rec) return 0;
+  if (now - rec.firstAt > LOGIN_WINDOW_MS) { loginFails.delete(ip); return 0; }
+  if (rec.count < LOGIN_MAX_FAILS) return 0;
+  return Math.ceil((rec.firstAt + LOGIN_WINDOW_MS - now) / 1000);
+}
+function recordLoginFail(ip, now) {
+  const rec = loginFails.get(ip);
+  if (rec && now - rec.firstAt <= LOGIN_WINDOW_MS) rec.count += 1;
+  else loginFails.set(ip, { count: 1, firstAt: now });
+  if (loginFails.size > 5000) loginFails.clear();
+}
+
+/* ---------------- 业务逻辑 ---------------- */
 
 async function authenticate(req, now) {
   const token = parseBearer(req.headers['authorization']);
   if (!token) return null;
   const tokenHash = await hashToken(token);
   const row = await DB.prepare(
-    'SELECT s.token_hash, s.expires_at, u.id AS user_id, u.email, u.mail_consent, u.mkt_consent ' +
+    'SELECT s.token_hash, s.expires_at, u.id AS user_id, u.email AS username, u.mail_consent, u.mkt_consent ' +
     'FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?'
   ).bind(tokenHash).first();
   if (!row) return null;
@@ -178,106 +154,54 @@ async function authenticate(req, now) {
   return {
     tokenHash,
     userId: row.user_id,
-    email: row.email,
+    username: row.username,
     expiresAt,
     mailConsent: row.mail_consent,
     mktConsent: row.mkt_consent
   };
 }
 
-async function requestCode(req, res, now) {
-  const parsed = await readJson(req);
-  if (parsed.error) return fail(res, 400, parsed.error);
-  const email = normalizeEmail(parsed.value.email);
-  if (!email) return fail(res, 400, 'invalid_email', '邮箱格式不对。');
-  const ip = clientIp(req);
-
-  await DB.prepare('DELETE FROM otp_codes WHERE created_at < ?').bind(now - 24 * HOUR_MS).run();
-  await DB.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(now).run();
-
-  const since = now - HOUR_MS;
-  const byEmail = await DB.prepare(
-    'SELECT MAX(created_at) AS last_at, COUNT(*) AS n FROM otp_codes WHERE email = ? AND created_at > ?'
-  ).bind(email, since).first();
-  const byIp = await DB.prepare(
-    'SELECT COUNT(*) AS n FROM otp_codes WHERE ip = ? AND created_at > ?'
-  ).bind(ip, since).first();
-  const limit = rateLimit({
-    now,
-    lastEmailAt: byEmail && byEmail.last_at,
-    emailCount: byEmail ? byEmail.n : 0,
-    ipCount: byIp ? byIp.n : 0
-  });
-  if (!limit.ok) {
-    return fail(res, 429, 'rate_limited', '请求太频繁，请稍后再试。', {
-      reason: limit.code,
-      retry_after: limit.retryAfterSec
-    });
-  }
-
-  const code = generateOtp();
-  const codeHash = await hashOtp(email, code, env.OTP_PEPPER);
-  await DB.prepare('UPDATE otp_codes SET used = 1 WHERE email = ? AND used = 0').bind(email).run();
-  const inserted = await DB.prepare(
-    'INSERT INTO otp_codes (email, code_hash, expires_at, used, attempts, created_at, ip) VALUES (?, ?, ?, 0, 0, ?, ?)'
-  ).bind(email, codeHash, now + OTP_TTL_MS, now, ip).run();
-  const otpId = inserted.meta.last_row_id;
-
-  try {
-    await sendMail(
-      email,
-      '知识图谱登录验证码',
-      '你的验证码是 ' + code + '，10 分钟内有效。\n如果不是你本人在操作，请直接忽略这封邮件。'
-    );
-  } catch (e) {
-    await DB.prepare('DELETE FROM otp_codes WHERE id = ?').bind(otpId).run();
-    if (e && e.code === 'mail_not_configured') {
-      console.error('sendMail failed: SMTP 未配置');
-      return fail(res, 503, 'mail_not_configured', '服务端还没配置发信邮箱，请在 .env 填写 SMTP_HOST、SMTP_USER、SMTP_PASS 后重启。');
-    }
-    console.error('sendMail failed: ' + (e && e.message));
-    return fail(res, 502, 'mail_failed', '验证码邮件没发出去，请稍后再试。');
-  }
-  return json(res, 200, { ok: true, message: REQUEST_OK_MESSAGE });
-}
-
-async function verify(req, res, now) {
+async function login(req, res, now) {
   const parsed = await readJson(req);
   if (parsed.error) return fail(res, 400, parsed.error);
   const body = parsed.value;
-  const email = normalizeEmail(body.email);
-  const code = typeof body.code === 'string' ? body.code.trim() : '';
-  if (!email || !/^\d{6}$/.test(code)) return fail(res, 400, 'invalid_code', '验证码不对或已过期。');
+  const username = typeof body.username === 'string' ? body.username.trim() : '';
+  const password = typeof body.password === 'string' ? body.password : '';
+  if (!username) return fail(res, 400, 'invalid_username', '请填写账号。');
 
-  const row = await DB.prepare('SELECT * FROM otp_codes WHERE email = ? AND used = 0 ORDER BY id DESC LIMIT 1').bind(email).first();
-  const state = otpUsable(row, now);
-  if (state === 'locked') return fail(res, 429, 'too_many_attempts', '试错次数太多，请重新获取验证码。');
-  if (state !== 'ok') return fail(res, 400, 'invalid_code', '验证码不对或已过期。');
+  const ip = clientIp(req);
+  const waitSec = loginBlocked(ip, now);
+  if (waitSec > 0) {
+    return fail(res, 429, 'too_many_attempts', '账号或密码试错次数太多，请 ' + Math.ceil(waitSec / 60) + ' 分钟后再试。', {
+      retry_after: waitSec
+    });
+  }
 
-  const bumped = await DB.prepare('UPDATE otp_codes SET attempts = attempts + 1 WHERE id = ? AND used = 0 AND attempts < 5').bind(row.id).run();
-  if (bumped.meta.changes !== 1) return fail(res, 429, 'too_many_attempts', '试错次数太多，请重新获取验证码。');
-  const expected = await hashOtp(email, code, env.OTP_PEPPER);
-  if (!timingSafeEqual(expected, row.code_hash)) return fail(res, 400, 'invalid_code', '验证码不对或已过期。');
-  const consumed = await DB.prepare('UPDATE otp_codes SET used = 1 WHERE id = ? AND used = 0').bind(row.id).run();
-  if (consumed.meta.changes !== 1) return fail(res, 400, 'invalid_code', '验证码不对或已过期。');
+  const userOk = username.toLowerCase() === AUTH_USER;
+  const passOk = timingSafeEqual(password, AUTH_PASSWORD);
+  if (!userOk || !passOk) {
+    recordLoginFail(ip, now);
+    return fail(res, 401, 'invalid_credentials', '账号或密码不对。');
+  }
+  loginFails.delete(ip);
 
-  let user = await DB.prepare('SELECT id FROM users WHERE email = ?').bind(email).first();
+  /* users.email 列在 NAS 版里用来存账号名，同步数据按 user_id 归属。 */
+  await DB.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(now).run();
+  let user = await DB.prepare('SELECT id FROM users WHERE email = ?').bind(username).first();
   let isNew = false;
   if (!user) {
-    const mail = body.mail_consent === true ? 1 : 0;
-    const mkt = body.mkt_consent === true ? 1 : 0;
     const created = await DB.prepare(
-      'INSERT OR IGNORE INTO users (email, created_at, mail_consent, mkt_consent, mail_consent_at, mkt_consent_at) VALUES (?, ?, ?, ?, ?, ?)'
-    ).bind(email, now, mail, mkt, mail ? now : null, mkt ? now : null).run();
+      'INSERT OR IGNORE INTO users (email, created_at, mail_consent, mkt_consent) VALUES (?, ?, 0, 0)'
+    ).bind(username, now).run();
     isNew = created.meta.changes === 1;
-    user = await DB.prepare('SELECT id FROM users WHERE email = ?').bind(email).first();
+    user = await DB.prepare('SELECT id FROM users WHERE email = ?').bind(username).first();
   }
 
   const token = generateToken();
   const expiresAt = now + SESSION_TTL_MS;
   await DB.prepare('INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)')
     .bind(await hashToken(token), user.id, now, expiresAt).run();
-  return json(res, 200, { token, expires_at: expiresAt, email, is_new: isNew });
+  return json(res, 200, { token, expires_at: expiresAt, username, email: username, is_new: isNew });
 }
 
 async function syncGet(res, session) {
@@ -362,8 +286,7 @@ const server = http.createServer(async (req, res) => {
 
   try {
     if (pathname === '/healthz' && method === 'GET') return json(res, 200, { ok: true });
-    if (pathname === '/auth/request-code' && method === 'POST') return await requestCode(req, res, now);
-    if (pathname === '/auth/verify' && method === 'POST') return await verify(req, res, now);
+    if (pathname === '/auth/login' && method === 'POST') return await login(req, res, now);
 
     const isAuthRoute = pathname === '/auth/logout' || pathname === '/auth/me' ||
       pathname === '/sync' || pathname.indexOf('/sync/') === 0;
@@ -375,7 +298,8 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === '/auth/me' && method === 'GET') {
       return json(res, 200, {
-        email: session.email,
+        username: session.username,
+        email: session.username,
         expires_at: session.expiresAt,
         mail_consent: !!session.mailConsent,
         mkt_consent: !!session.mktConsent
@@ -398,9 +322,7 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, '0.0.0.0', () => {
   console.log('cn-math api listening on :' + PORT + ' (db: ' + DB_PATH + ')');
-  if (!process.env.SMTP_HOST && process.env.MAIL_DEBUG !== '1') {
-    console.warn('SMTP_HOST 未配置：登录验证码暂不可用，请在 .env 配置 SMTP_* 后重启容器');
-  }
+  console.log('登录账号：' + AUTH_USER + (AUTH_PASSWORD ? '（已设置密码）' : '（密码为空）'));
 });
 
 /* 优雅退出 */
