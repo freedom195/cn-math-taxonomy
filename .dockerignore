@@ -1,0 +1,25 @@
+.git
+.github
+.gitignore
+docs
+screenshots
+tests
+scripts/*
+!scripts/gen-kp-pages.mjs
+CHANGELOG.md
+README.md
+LICENSE
+CITATION.cff
+CONTRIBUTING.md
+CODE_OF_CONDUCT.md
+package.json
+docker-compose.yml
+docker-compose.*.yml
+diagnose/README.md
+
+# data/ 里只带前端运行需要的数据；生成/核验留档不进镜像
+data/_qbatches
+data/_second_pass
+data/_distractor_changelog.json
+data/second_pass_log.json
+data/verification_report.json

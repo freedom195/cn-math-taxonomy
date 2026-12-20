@@ -1,0 +1,7 @@
+services:
+  cn-math:
+    image: ghcr.io/freedom195/cn-math-taxonomy:latest
+    container_name: cn-math-taxonomy
+    restart: unless-stopped
+    ports:
+      - "${CN_MATH_PORT:-8080}:80"
